@@ -23,6 +23,13 @@ export function VoiceConversation(props: Props) {
   const [draft, setDraft] = useState('');
   const busy = props.state === 'thinking' || props.state === 'preparing';
   const listening = props.state === 'listening';
+  const sendText = (text: string) => {
+    const message = text.trim();
+    if (!message || busy) return;
+    if (listening) props.onMic();
+    props.onSend(message);
+    setDraft('');
+  };
   return <Dialog.Root open={props.open} onOpenChange={open => { if (!open) props.onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="voice-overlay fixed inset-0 z-[10000]" />
@@ -51,20 +58,20 @@ export function VoiceConversation(props: Props) {
             </>}
           </div>
           {!props.transcript && !props.reply && <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2">
-            {['تقديم طلب صيانة', 'استعلام طلب صيانة', 'إبلاغ عن شكوى'].map(text => <Button key={text} variant="link" className="voice-prompt text-xs" disabled={busy || listening} onClick={() => props.onSend(text)}>{text}</Button>)}
+            {['تقديم طلب صيانة', 'استعلام طلب صيانة', 'إبلاغ عن شكوى'].map(text => <Button key={text} variant="link" className="voice-prompt text-xs" disabled={busy} onClick={() => sendText(text)}>{text}</Button>)}
           </div>}
         </main>
         <footer className="voice-footer shrink-0 px-5 pb-5 pt-3 sm:pb-7">
           <div className="mb-4 flex items-center justify-center gap-3 sm:gap-5">
             <Button variant="ghost" size="icon" className="voice-control" onClick={() => setCaptions(!captions)} aria-label={captions ? 'إخفاء النص' : 'إظهار النص'} aria-pressed={captions} title="النص المكتوب"><Captions /></Button>
             <Button variant="ghost" size="icon" className="voice-control" onClick={props.onMute} aria-label={props.muted ? 'تشغيل صوت الوكيل' : 'كتم صوت الوكيل'} aria-pressed={props.muted} title={props.muted ? 'تشغيل الصوت' : 'كتم الصوت'}>{props.muted ? <VolumeX /> : <Volume2 />}</Button>
-            <Button variant="secondary" size="icon" className={cn('voice-mic h-16 w-16 rounded-full', listening && 'voice-mic-active')} disabled={busy} onClick={props.onMic} aria-label={listening ? 'إنهاء الكلام وإرساله' : 'بدء التحدث'} title={listening ? 'إنهاء الكلام' : 'بدء التحدث'}>{listening ? <MicOff className="!h-6 !w-6" /> : <Mic className="!h-6 !w-6" />}</Button>
+            <Button variant="secondary" size="icon" className={cn('voice-mic h-16 w-16 rounded-full', listening && 'voice-mic-active')} disabled={busy} onClick={props.onMic} aria-label={listening ? 'كتم الميكروفون' : 'تشغيل الميكروفون'} title={listening ? 'كتم الميكروفون' : 'تشغيل الميكروفون'}>{listening ? <MicOff className="!h-6 !w-6" /> : <Mic className="!h-6 !w-6" />}</Button>
             <Button variant="ghost" size="icon" className="voice-control" onClick={props.onStop} disabled={props.state === 'idle' || props.state === 'error'} aria-label="إيقاف المحادثة الحالية" title="إيقاف"><Square /></Button>
             <Button variant="destructive" size="icon" className="rounded-full" onClick={props.onClose} aria-label="إنهاء المحادثة" title="إنهاء المحادثة"><PhoneOff /></Button>
           </div>
-          <form className="voice-text-input mx-auto flex w-full max-w-lg items-center gap-2 rounded-lg border px-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) { props.onSend(draft.trim()); setDraft(''); } }}>
-            <Input value={draft} onChange={event => setDraft(event.target.value)} placeholder="اكتب رسالتك" aria-label="رسالة للوكيل الصوتي" disabled={busy || listening} className="border-0 bg-transparent text-current placeholder:text-current/40 focus-visible:ring-0" />
-            <Button variant="ghost" size="icon" type="submit" disabled={!draft.trim() || busy || listening} className="voice-icon" aria-label="إرسال رسالة صوتية الرد" title="إرسال"><ArrowUp /></Button>
+          <form className="voice-text-input mx-auto flex w-full max-w-lg items-center gap-2 rounded-lg border px-2" onSubmit={event => { event.preventDefault(); sendText(draft); }}>
+            <Input value={draft} onChange={event => setDraft(event.target.value)} placeholder="اكتب رسالتك" aria-label="رسالة للوكيل الصوتي" disabled={busy} className="border-0 bg-transparent text-current placeholder:text-current/40 focus-visible:ring-0" />
+            <Button variant="ghost" size="icon" type="submit" disabled={!draft.trim() || busy} className="voice-icon" aria-label="إرسال رسالة صوتية الرد" title="إرسال"><ArrowUp /></Button>
           </form>
         </footer>
       </Dialog.Content>
