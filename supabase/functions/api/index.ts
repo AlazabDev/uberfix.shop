@@ -256,8 +256,14 @@ app.post('/tools/:action', async (c) => {
   return c.json(result.body, result.status as 200, corsHeaders);
 });
 
-// منبّه الوكيل الذاتي — تُناديه مهمة pg_cron باستخدام الاعتمادات الحالية.
-app.post('/agent/tick', (c) => handleAgentTick(c.req.raw));
+// منبّه الوكيل الذاتي — لا يُسمح بتشغيله إلا من مهمة خلفية موثوقة.
+app.post('/agent/tick', (c) => {
+  const token = ctx().authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!SUPABASE_SERVICE_ROLE_KEY || token !== SUPABASE_SERVICE_ROLE_KEY) {
+    return c.json({ error: 'Unauthorized' }, 401, corsHeaders);
+  }
+  return handleAgentTick(c.req.raw);
+});
 
 app.get('/ai/health', (c) => handleAiHealth(c.req.raw));
 app.post('/ai/agent', (c) => handleAiAgent(c.req.raw));
