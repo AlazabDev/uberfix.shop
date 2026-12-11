@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -7,8 +7,9 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { QRCodeSVG } from "qrcode.react";
-import { Copy, Download, Building2 } from "lucide-react";
+import { Copy, Download, Building2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
 
 interface PropertyQRDialogProps {
   propertyId: string;
@@ -24,12 +25,48 @@ export function PropertyQRDialog({
   onOpenChange,
 }: PropertyQRDialogProps) {
   const [language, setLanguage] = useState<"ar" | "en">("ar");
+  const [qrUrl, setQrUrl] = useState("");
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState(false);
 
-  const qrUrl = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    // Use public route /qr/ that doesn't require authentication
-    return `${window.location.origin}/qr/${propertyId}?locale=${language}`;
-  }, [propertyId, language]);
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    let cancelled = false;
+    setQrUrl("");
+    setQrError(false);
+    setQrLoading(true);
+
+    void (async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke("get-property-for-qr", {
+          body: { action: "create_qr_token", propertyId },
+        });
+        if (error || typeof data?.token !== "string") throw error || new Error("QR token unavailable");
+
+        const signedUrl = new URL(`/qr/${propertyId}`, window.location.origin);
+        signedUrl.searchParams.set("token", data.token);
+        signedUrl.searchParams.set("locale", language);
+        const nextQrUrl = signedUrl.toString();
+        if (cancelled) return;
+        setQrUrl(nextQrUrl);
+
+        const { error: saveError } = await supabase
+          .from("properties")
+          .update({ qr_code_data: nextQrUrl, qr_code_generated_at: new Date().toISOString() })
+          .eq("id", propertyId);
+        if (saveError) console.error("Could not save signed QR URL:", saveError.message);
+      } catch {
+        if (!cancelled) {
+          setQrError(true);
+          toast.error("تعذّر إنشاء رمز QR آمن");
+        }
+      } finally {
+        if (!cancelled) setQrLoading(false);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [open, propertyId, language]);
 
   const copyToClipboard = () => {
     if (!qrUrl) return;
@@ -293,7 +330,11 @@ export function PropertyQRDialog({
 
           {/* نص التعليمات */}
           <p className="text-sm text-center text-muted-foreground px-2">
-            {language === "ar"
+            {qrLoading
+              ? <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> جاري إنشاء الرمز</span>
+              : qrError
+                ? (language === "ar" ? "تعذّر إنشاء رمز QR الآمن" : "Could not create secure QR code")
+                : language === "ar"
               ? "امسح الكود لإرسال طلب صيانة فورياً"
               : "Scan to submit instant maintenance request"}
           </p>
@@ -317,6 +358,7 @@ export function PropertyQRDialog({
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button
               onClick={downloadQR}
+              disabled={qrLoading || !qrUrl}
               variant="default"
               size="sm"
               className="w-full"
@@ -327,6 +369,7 @@ export function PropertyQRDialog({
 
             <Button
               onClick={downloadQRPoster}
+              disabled={qrLoading || !qrUrl}
               variant="outline"
               size="sm"
               className="w-full"

@@ -14,6 +14,7 @@ import { useToast } from '@/hooks/use-toast';
 import { openWhatsApp } from '@/config/whatsapp';
 import { PublicShell } from '@/components/layout/PublicShell';
 import { DocumentTemplate, DocTable, DocTableHead } from '@/components/documents/DocumentTemplate';
+import { WhatsAppPhoneVerification } from '@/components/auth/WhatsAppPhoneVerification';
 
 interface InvoiceItem {
   description: string;
@@ -72,6 +73,7 @@ export default function PublicInvoice() {
   const [invoice, setInvoice] = useState<InvoiceData | null>(null);
   const [request, setRequest] = useState<RequestData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [phoneVerified, setPhoneVerified] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
@@ -81,7 +83,7 @@ export default function PublicInvoice() {
 
   useEffect(() => {
     const fetchInvoice = async () => {
-      if (!orderId) return;
+      if (!phoneVerified || !orderId) return;
       try {
         const { data, error: rpcError } = await supabase.rpc('public_get_invoice_by_request' as any, {
           p_request_id: orderId,
@@ -101,11 +103,11 @@ export default function PublicInvoice() {
       }
     };
     fetchInvoice();
-  }, [orderId]);
+  }, [orderId, phoneVerified]);
 
   // Auto-refresh after returning from PayTabs (callback might still be processing)
   useEffect(() => {
-    if (paymentReturn !== 'success' || !orderId) return;
+    if (paymentReturn !== 'success' || !orderId || !phoneVerified) return;
     let attempts = 0;
     const interval = setInterval(async () => {
       attempts++;
@@ -119,7 +121,7 @@ export default function PublicInvoice() {
       if (attempts >= 10) clearInterval(interval);
     }, 2000);
     return () => clearInterval(interval);
-  }, [paymentReturn, orderId, toast]);
+  }, [paymentReturn, orderId, phoneVerified, toast]);
 
   const handlePayNow = async () => {
     if (!orderId) return;
@@ -236,6 +238,14 @@ export default function PublicInvoice() {
   };
 
   const handlePrint = () => window.print();
+
+  if (!phoneVerified) {
+    return (
+      <PublicShell subtitle="الفاتورة" maxWidth="md">
+        <WhatsAppPhoneVerification onVerified={() => setPhoneVerified(true)} />
+      </PublicShell>
+    );
+  }
 
   if (loading) {
     return (

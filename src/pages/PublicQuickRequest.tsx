@@ -24,13 +24,14 @@ export default function PublicQuickRequest() {
       }
 
       try {
-        const functionUrl = `https://zrrffsjbfkphridqyais.supabase.co/functions/v1/get-property-for-qr?propertyId=${propertyId}`;
+        const functionUrl = `https://zrrffsjbfkphridqyais.supabase.co/functions/v1/get-property-for-qr`;
         
         const response = await fetch(functionUrl, {
-          method: 'GET',
+          method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
+          body: JSON.stringify({ propertyId, token: searchParams.get('token') }),
         });
 
         if (!response.ok) {
@@ -59,7 +60,7 @@ export default function PublicQuickRequest() {
     };
 
     fetchProperty();
-  }, [propertyId, locale, isArabic]);
+  }, [propertyId, locale, isArabic, searchParams]);
 
   // Loading state
   if (loading) {

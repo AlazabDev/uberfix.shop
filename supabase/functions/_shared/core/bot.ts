@@ -2,6 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { corsHeaders } from '../cors.ts';
 import { findApiConsumer, touchApiConsumer } from '../api-consumer.ts';
 import { handleMaintenance } from './maintenance.ts';
+import { normalizePhone, phoneSearchVariants, phonesMatch } from '../phone.ts';
 
 
 const SERVICE_TYPE_LABELS: Record<string, string> = {
@@ -30,6 +31,7 @@ interface CallerCtx {
   isGlobalStaff: boolean;
   isApiConsumer: boolean;
   userId: string | null;
+  verifiedPhone: string | null;
   companyId: string | null;
   branchId: string | null;
   /** الفاعل الحقيقي المستخدم في fn_transition_request_stage (مستخدم مفوَّض أو مستخدم مصادق) */
@@ -79,7 +81,7 @@ export async function handleBot(req: Request): Promise<Response> {
     const apiKey = req.headers.get('x-api-key');
     let authenticated = false;
     let consumerId: string | null = null;
-    const caller: CallerCtx = { isStaff: false, isGlobalStaff: false, isApiConsumer: false, userId: null, companyId: null, branchId: null, actorId: null };
+    const caller: CallerCtx = { isStaff: false, isGlobalStaff: false, isApiConsumer: false, userId: null, verifiedPhone: null, companyId: null, branchId: null, actorId: null };
 
     if (apiKey) {
       // External API consumer auth (المفاتيح مخزّنة كبصمة SHA-256)
@@ -121,6 +123,7 @@ export async function handleBot(req: Request): Promise<Response> {
         if (user) {
           authenticated = true;
           caller.userId = user.id;
+          caller.verifiedPhone = user.phone_confirmed_at ? normalizePhone(user.phone) : null;
           caller.actorId = user.id;
           const { data: staffRoles } = await supabase
             .from('user_roles')
@@ -286,6 +289,10 @@ async function handleCheckStatus(supabase: any, payload: any, caller: CallerCtx)
   const { search_term, search_type } = payload;
   const term = typeof search_term === 'string' ? search_term.trim().slice(0, 100) : '';
   if (!term) return { success: false, error: 'search_term is required' };
+  const isPublicCaller = !caller.isStaff && !caller.isApiConsumer;
+  if (isPublicCaller && !caller.verifiedPhone) {
+    return { success: false, error: 'تحقق من رقم واتساب قبل استعراض طلبات الصيانة' };
+  }
   if ((caller.isApiConsumer || (caller.isStaff && !caller.isGlobalStaff)) && !caller.companyId) {
     return { success: false, error: 'لا يوجد نطاق شركة لهذا الحساب' };
   }
@@ -296,12 +303,8 @@ async function handleCheckStatus(supabase: any, payload: any, caller: CallerCtx)
     if (caller.isApiConsumer || (caller.isStaff && !caller.isGlobalStaff)) {
       q = q.eq('company_id', caller.companyId);
       if (caller.branchId) q = q.eq('branch_id', caller.branchId);
-    } else if (!caller.isGlobalStaff && !caller.isStaff && !caller.isApiConsumer) {
-      const phone = typeof payload.client_phone === 'string' ? payload.client_phone.replace(/\D/g, '') : '';
-      if (phone.length < 9) return q.eq('id', '00000000-0000-0000-0000-000000000000');
-      const digits = phone;
-      const variants = [...new Set([digits, `+${digits}`, digits.startsWith('20') ? `0${digits.slice(2)}` : digits])];
-      q = q.in('client_phone', variants);
+    } else if (isPublicCaller) {
+      q = q.in('client_phone', phoneSearchVariants(caller.verifiedPhone));
     }
     return q;
   };
@@ -314,14 +317,12 @@ async function handleCheckStatus(supabase: any, payload: any, caller: CallerCtx)
     first = first.ilike('client_phone', `%${digits.replace(/[\\%_]/g, '\\$&')}`);
     second = second.ilike('client_phone', `%${digits.replace(/[\\%_]/g, '\\$&')}`);
   } else {
-    if (!caller.isGlobalStaff && !caller.isStaff && !caller.isApiConsumer) {
-      const digits = typeof payload.client_phone === 'string' ? payload.client_phone.replace(/\D/g, '') : '';
-      if (digits.length < 9) return { success: false, error: 'رقم الهاتف المسجل مطلوب للتحقق' };
-      const suffix = digits.slice(-9);
-      const safeTerm = term.replace(/[\\%_]/g, '\\$&');
-      first = first.ilike('client_phone', `%${suffix}`).ilike('request_number', `%${safeTerm}%`);
-      second = second.ilike('client_phone', `%${suffix}`).ilike('title', `%${safeTerm}%`);
-    } else if (search_type === 'request_number' || term.startsWith('UF')) {
+    if (isPublicCaller) {
+      const variants = phoneSearchVariants(caller.verifiedPhone);
+      first = first.in('client_phone', variants);
+      second = second.in('client_phone', variants);
+    }
+    if (search_type === 'request_number' || term.startsWith('UF')) {
       const safeTerm = term.replace(/[\\%_]/g, '\\$&');
       first = first.ilike('request_number', `%${safeTerm}%`);
       second = second.ilike('request_number', `%${safeTerm}%`);
@@ -422,6 +423,10 @@ async function handleGetRequestDetails(supabase: any, payload: any, caller: Call
   if (!request_id && !request_number) {
     return { success: false, error: 'request_id أو request_number مطلوب' };
   }
+  const isPublicCaller = !caller.isStaff && !caller.isApiConsumer;
+  if (isPublicCaller && !caller.verifiedPhone) {
+    return { success: false, error: 'تحقق من رقم واتساب قبل استعراض تفاصيل الطلب' };
+  }
 
   let query = supabase
     .from('maintenance_requests')
@@ -429,14 +434,8 @@ async function handleGetRequestDetails(supabase: any, payload: any, caller: Call
     .limit(1);
 
   // التحقق الإلزامي: المتصل العام يجب أن يقدّم رقم هاتف قبل أي استعلام
-  if (!caller.isStaff && !caller.isApiConsumer) {
-    const sent = typeof client_phone === 'string' ? client_phone.replace(/\D/g, '') : '';
-    if (sent.length < 9) {
-      return { success: false, error: 'client_phone مطلوب للتحقق من ملكية الطلب' };
-    }
-    const digits = sent;
-    const variants = [...new Set([digits, `+${digits}`, digits.startsWith('20') ? `0${digits.slice(2)}` : digits])];
-    query = query.in('client_phone', variants);
+  if (isPublicCaller) {
+    query = query.in('client_phone', phoneSearchVariants(caller.verifiedPhone));
   }
 
   if ((caller.isApiConsumer || (caller.isStaff && !caller.isGlobalStaff)) && !caller.companyId) {
@@ -455,7 +454,11 @@ async function handleGetRequestDetails(supabase: any, payload: any, caller: Call
   if (!data) return { success: false, error: 'الطلب غير موجود' };
 
   // التحقق الإلزامي من الملكية (يُتخطى فقط للموظفين ومستهلكي API الموثقين)
-  const own = verifyOwnership(caller, client_phone, data.client_phone);
+  const own = isPublicCaller
+    ? (phonesMatch(caller.verifiedPhone, data.client_phone)
+      ? { ok: true as const }
+      : { ok: false as const, error: 'غير مصرح بالوصول إلى هذا الطلب' })
+    : verifyOwnership(caller, client_phone, data.client_phone);
   if (!own.ok) return { success: false, error: own.error };
 
   // جلب بيانات الفني لو موجود

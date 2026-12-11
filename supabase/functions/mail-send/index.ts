@@ -1,5 +1,6 @@
 import { corsHeaders } from 'npm:@supabase/supabase-js@2/cors';
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { hasKnownEmailContact } from '../_shared/contact-authorization.ts';
 import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
 
 interface SendPayload {
@@ -11,6 +12,13 @@ interface SendPayload {
   text?: string;
   replyTo?: string;
   inReplyTo?: string;
+}
+
+function parseAddressList(value: unknown): string[] {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.flatMap((entry) => typeof entry === 'string' ? entry.split(/[;,]/) : [])
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 Deno.serve(async (req) => {
@@ -42,6 +50,19 @@ Deno.serve(async (req) => {
       return json({ error: 'Missing required fields: to, subject, html|text' }, 400);
     }
 
+    const toList = parseAddressList(body.to);
+    const ccList = parseAddressList(body.cc);
+    const bccList = parseAddressList(body.bcc);
+    const recipients = [...toList, ...ccList, ...bccList];
+    if (!toList.length || recipients.some((email) => !/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/.test(email))) {
+      return json({ error: 'Invalid recipient address' }, 400);
+    }
+    for (const recipient of new Set(recipients)) {
+      if (!await hasKnownEmailContact(admin, recipient)) {
+        return json({ error: 'Only saved UberFix contacts may receive company email' }, 403);
+      }
+    }
+
     const user = Deno.env.get('MIGADU_USER')!;
     const pass = Deno.env.get('MIGADU_PASS')!;
     const host = Deno.env.get('MIGADU_SMTP_HOST') ?? 'smtp.migadu.com';
@@ -55,13 +76,11 @@ Deno.serve(async (req) => {
       },
     });
 
-    const toList = Array.isArray(body.to) ? body.to : [body.to];
-
     await client.send({
       from: user,
       to: toList,
-      cc: body.cc,
-      bcc: body.bcc,
+      cc: ccList,
+      bcc: bccList,
       subject: body.subject,
       content: body.text ?? '',
       html: body.html,

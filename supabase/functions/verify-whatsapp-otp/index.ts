@@ -1,6 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
-import { normalizePhone } from "../_shared/phone.ts";
+import { normalizePhone, phonesMatch } from "../_shared/phone.ts";
 
 // التحقق من رمز واتساب وإنشاء جلسة Supabase عبر admin.generateLink
 
@@ -103,9 +103,26 @@ Deno.serve(async (req) => {
       }
     }
 
+    const { data: userInfo } = await admin.auth.admin.getUserById(userId);
+    if (!userInfo.user) throw new Error("فشل التحقق من الحساب");
+
+    // The verified OTP proves ownership of this phone; bind it to the resulting session.
+    if (userInfo.user.phone && !phonesMatch(userInfo.user.phone, phone)) {
+      return new Response(JSON.stringify({ error: "رقم الهاتف مرتبط بحساب آخر" }), {
+        status: 409,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (!userInfo.user.phone_confirmed_at || !phonesMatch(userInfo.user.phone, phone)) {
+      const { error: phoneUpdateError } = await admin.auth.admin.updateUserById(userId, {
+        phone: bare,
+        phone_confirm: true,
+      });
+      if (phoneUpdateError) throw phoneUpdateError;
+    }
+
     const email = `wa_${userId}@whatsapp.local`;
     // Ensure user has an email so magiclink works
-    const { data: userInfo } = await admin.auth.admin.getUserById(userId);
     if (!userInfo.user?.email) {
       await admin.auth.admin.updateUserById(userId, { email, email_confirm: true });
     }

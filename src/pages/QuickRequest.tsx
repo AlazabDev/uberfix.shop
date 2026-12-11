@@ -23,7 +23,7 @@ export default function QuickRequest() {
 
       try {
         const { data, error } = await supabase.functions.invoke('get-property-for-qr', {
-          body: { propertyId },
+          body: { propertyId, token: searchParams.get('token') },
         });
 
         if (error) {
@@ -49,7 +49,7 @@ export default function QuickRequest() {
     };
 
     fetchProperty();
-  }, [propertyId, locale]);
+  }, [propertyId, locale, searchParams]);
 
   if (loading) {
     return (

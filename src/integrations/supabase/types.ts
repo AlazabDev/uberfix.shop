@@ -11852,6 +11852,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: boolean
       }
+      current_user_owns_request: {
+        Args: { p_request_id: string }
+        Returns: boolean
+      }
       ensure_current_user_onboarding: {
         Args: {
           p_avatar_url?: string

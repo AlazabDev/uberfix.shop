@@ -13,6 +13,7 @@ import { Hono } from 'npm:hono@4.6.14';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
 import { corsHeaders } from '../_shared/cors.ts';
+import { findApiConsumer } from '../_shared/api-consumer.ts';
 import { handleMaintenance } from '../_shared/core/maintenance.ts';
 import { handleBot } from '../_shared/core/bot.ts';
 import {
@@ -222,6 +223,38 @@ app.post('/tools/create_payment_link', async (c) => {
   const probe = await invokeEngine('bot', { action: 'list_categories', payload: {} });
   if (probe.status === 401 || probe.status === 403) return c.json(probe.body, probe.status as 401, corsHeaders);
 
+  const { apiKey, authHeader } = ctx();
+  let allowedCompanyId: string | null = null;
+  let allowedBranchId: string | null = null;
+
+  if (apiKey) {
+    const consumer = await findApiConsumer(supabaseAdmin, apiKey);
+    if (!consumer?.company_id) {
+      return c.json({ success: false, error: 'company_scope_required', message_ar: 'مفتاح API غير مرتبط بشركة' }, 403, corsHeaders);
+    }
+    allowedCompanyId = consumer.company_id;
+    allowedBranchId = consumer.branch_id;
+  } else {
+    const token = authHeader.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+    if (!token || token === anonKey) return c.json({ error: 'Unauthorized' }, 401, corsHeaders);
+    const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(token);
+    const user = authData.user;
+    if (authError || !user) return c.json({ error: 'Unauthorized' }, 401, corsHeaders);
+
+    const { data: roles } = await supabaseAdmin.from('user_roles').select('role').eq('user_id', user.id);
+    const roleSet = new Set((roles ?? []).map((row: { role: string }) => row.role));
+    const globalFinanceAccess = roleSet.has('admin') || roleSet.has('owner');
+    const canManagePayments = globalFinanceAccess || ['finance', 'accounting', 'manager'].some((role) => roleSet.has(role));
+    if (!canManagePayments) return c.json({ error: 'Forbidden' }, 403, corsHeaders);
+
+    if (!globalFinanceAccess) {
+      const { data: profile } = await supabaseAdmin.from('profiles').select('company_id').eq('id', user.id).maybeSingle();
+      if (!profile?.company_id) return c.json({ error: 'company_scope_required' }, 403, corsHeaders);
+      allowedCompanyId = profile.company_id;
+    }
+  }
+
   const p = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   let requestId = typeof p.request_id === 'string' ? p.request_id.trim() : '';
   const requestNumber = typeof p.request_number === 'string' ? p.request_number.trim() : '';
@@ -231,6 +264,19 @@ app.post('/tools/create_payment_link', async (c) => {
     requestId = data?.id ?? '';
   }
   if (!/^[0-9a-f-]{36}$/i.test(requestId)) {
+    return c.json({ success: false, error: 'request_not_found', message_ar: 'الطلب غير موجود' }, 404, corsHeaders);
+  }
+
+  const { data: request } = await supabaseAdmin
+    .from('maintenance_requests')
+    .select('id, company_id, branch_id')
+    .eq('id', requestId)
+    .maybeSingle();
+  if (!request) return c.json({ success: false, error: 'request_not_found', message_ar: 'الطلب غير موجود' }, 404, corsHeaders);
+  if (allowedCompanyId && request.company_id !== allowedCompanyId) {
+    return c.json({ success: false, error: 'request_not_found', message_ar: 'الطلب غير موجود' }, 404, corsHeaders);
+  }
+  if (allowedBranchId && request.branch_id !== allowedBranchId) {
     return c.json({ success: false, error: 'request_not_found', message_ar: 'الطلب غير موجود' }, 404, corsHeaders);
   }
   const res = await fetch(`${INTERNAL_BASE}/paytabs-create-payment`, {

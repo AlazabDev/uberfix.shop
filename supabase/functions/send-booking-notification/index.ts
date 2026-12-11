@@ -72,6 +72,35 @@ const handler = async (req: Request): Promise<Response> => {
         status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
     }
+
+    // The existing unique source key makes public retries idempotent across edge workers.
+    const { data: notificationClaim, error: claimError } = await admin
+      .from('communication_logs')
+      .insert({
+        channel: 'email',
+        direction: 'outbound',
+        message_type: 'consultation_booking_notification',
+        title: 'Consultation booking notification',
+        content: 'One-time internal alert for a consultation booking',
+        status: 'sending',
+        source_type: 'public_consultation_booking_notification_v1',
+        source_id: booking.id,
+        metadata: { booking_id: booking.id },
+      })
+      .select('id')
+      .single();
+
+    if (claimError?.code === '23505') {
+      return new Response(JSON.stringify({ success: true, already_processed: true }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+    if (claimError || !notificationClaim) {
+      console.error('Unable to claim booking notification:', claimError?.message);
+      return new Response(JSON.stringify({ error: 'Unable to queue booking notification' }), {
+        status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
     (booking as any).booking_id = booking.id;
 
     const serviceName = serviceTypeLabels[booking.service_type] || booking.service_type;
@@ -82,7 +111,7 @@ const handler = async (req: Request): Promise<Response> => {
       preferred_date: escHtml(booking.preferred_date),
       preferred_time: escHtml(booking.preferred_time),
       message: booking.message ? escHtml(booking.message) : '',
-      booking_id: escHtml(booking.booking_id),
+      booking_id: escHtml(booking.id),
       serviceName: escHtml(serviceName),
     };
     
@@ -214,6 +243,18 @@ ${booking.message ? `\n💬 *الرسالة:* ${safe.message}` : ''}
         whatsappResult = { success: false, message: String(whatsappError) };
       }
     }
+
+    const deliverySucceeded = !emailResponse?.error &&
+      (!(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID) || whatsappResult.success);
+    const { error: logUpdateError } = await admin
+      .from('communication_logs')
+      .update({
+        status: deliverySucceeded ? 'sent' : 'failed',
+        sent_at: deliverySucceeded ? new Date().toISOString() : null,
+        error_message: deliverySucceeded ? null : 'One or more internal notification channels failed',
+      })
+      .eq('id', notificationClaim.id);
+    if (logUpdateError) console.error('Unable to update booking notification log:', logUpdateError.message);
 
     return new Response(
       JSON.stringify({

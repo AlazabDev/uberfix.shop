@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { foundryConfigured, streamFoundryAgent } from "./foundry.ts";
-import { normalizePhone } from "../_shared/phone.ts";
+import { normalizePhone, phoneSearchVariants, phonesMatch } from "../_shared/phone.ts";
 
 const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
 
@@ -120,6 +120,7 @@ serve(async (req) => {
     // Get user from auth header if available
     let userId: string | null = null;
     let userRole: string | null = null;
+    let verifiedPhone: string | null = null;
     const authHeader = req.headers.get('Authorization');
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.replace('Bearer ', '');
@@ -131,6 +132,7 @@ serve(async (req) => {
         const { data: { user } } = await anonClient.auth.getUser();
         if (user) {
           userId = user.id;
+          verifiedPhone = user.phone_confirmed_at ? normalizePhone(user.phone) : null;
           const { data: profile } = await supabase
             .from('profiles')
             .select('role')
@@ -360,15 +362,16 @@ ${liveDataContext}`;
           }
         } else if (tc.function.name === 'check_request_status') {
           try {
-            const phone = normalizePhone(args.client_phone);
-            if (!phone) throw new Error('رقم الهاتف مطلوب للتحقق من ملكية الطلب');
-            const digits = phone.replace(/\D/g, '');
-            const local = digits.startsWith('20') ? `0${digits.slice(2)}` : digits;
+            const suppliedPhone = normalizePhone(args.client_phone);
+            if (!verifiedPhone || !suppliedPhone || !phonesMatch(suppliedPhone, verifiedPhone)) {
+              throw new Error('تحقق من رقم واتساب قبل استعراض طلبات الصيانة');
+            }
+            const phoneVariants = phoneSearchVariants(verifiedPhone);
             const search = String(args.search_term || '').trim().slice(0, 100);
             if (!search) throw new Error('رقم الطلب أو وصفه مطلوب');
             const owned = () => supabase.from('maintenance_requests')
               .select('id, title, status, priority, service_type, created_at, client_name, request_number')
-              .in('client_phone', [phone, digits, local]);
+              .in('client_phone', phoneVariants);
             const byNumber = await owned().ilike('request_number', `%${search}%`).order('created_at', { ascending: false }).limit(5);
             const byTitle = await owned().ilike('title', `%${search}%`).order('created_at', { ascending: false }).limit(5);
             const found = [...(byNumber.data || []), ...(byTitle.data || [])]
