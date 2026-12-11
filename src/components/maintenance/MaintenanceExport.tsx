@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { getStatusConfig } from "@/constants/maintenanceStatusConstants";
 import { MaintenanceRequest } from "@/hooks/useMaintenanceRequests";
+import { neutralizeSpreadsheetFormula } from "@/lib/exportUtils";
 
 interface MaintenanceExportProps {
   pageOnly?: boolean;
@@ -121,8 +122,12 @@ export function MaintenanceExport({ requests, filteredRequests, pageOnly = false
     );
 
     // Combine headers and rows
+    const quoteCsvCell = (cell: unknown) => {
+      const safeValue = neutralizeSpreadsheetFormula(cell);
+      return `"${safeValue.replace(/"/g, '""')}"`;
+    };
     const csvContent = [headers, ...rows]
-      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+      .map(row => row.map(quoteCsvCell).join(','))
       .join('\n');
 
     return csvContent;

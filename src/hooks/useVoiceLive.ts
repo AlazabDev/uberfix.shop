@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { VoiceState } from '@/components/ufbot/VoiceOrb';
+import { supabase } from '@/integrations/supabase/client';
 
 const RATE = 24000;
 const RELAY = `wss://${import.meta.env.VITE_SUPABASE_PROJECT_ID}.supabase.co/functions/v1/ufbot-voice`;
@@ -61,6 +62,8 @@ export function useVoiceLive(onTurn: (role: 'user' | 'assistant', text: string) 
     if (wsRef.current) return;
     setError(''); setState('preparing');
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('سجّل الدخول قبل بدء المحادثة الصوتية');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
       streamRef.current = stream;
       const ctx = new AudioContext({ sampleRate: RATE }); ctxRef.current = ctx;
@@ -70,7 +73,7 @@ export function useVoiceLive(onTurn: (role: 'user' | 'assistant', text: string) 
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       const mute = ctx.createGain(); mute.gain.value = 0; mic.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
 
-      const ws = new WebSocket(RELAY); wsRef.current = ws;
+      const ws = new WebSocket(RELAY, ['uberfix-voice', `bearer.${session.access_token}`]); wsRef.current = ws;
       const send = (o: unknown) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o));
       proc.onaudioprocess = e => {
         if (!micOnRef.current || ws.readyState !== WebSocket.OPEN) return;
@@ -112,7 +115,11 @@ export function useVoiceLive(onTurn: (role: 'user' | 'assistant', text: string) 
       ws.onclose = () => { if (wsRef.current === ws) { wsRef.current = null; setState(s => (s === 'idle' ? s : 'idle')); } };
       ws.onerror = () => setError('انقطع الاتصال بخدمة الصوت');
     } catch (e) {
-      setError(e instanceof DOMException && e.name === 'NotAllowedError' ? 'اسمح للمتصفح باستخدام الميكروفون' : 'تعذر تشغيل الميكروفون');
+      setError(e instanceof Error && e.message.startsWith('سجّل الدخول')
+        ? e.message
+        : e instanceof DOMException && e.name === 'NotAllowedError'
+          ? 'اسمح للمتصفح باستخدام الميكروفون'
+          : 'تعذر تشغيل الميكروفون');
       disconnect(); setState('error');
     }
   }, [disconnect, flushAudio]);

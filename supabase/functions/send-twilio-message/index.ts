@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { normalizePhone } from "../_shared/phone.ts";
+import { hasKnownPhoneContact } from "../_shared/contact-authorization.ts";
 
 /**
  * SMS Messaging via Twilio
@@ -135,6 +136,13 @@ serve(async (req) => {
       return new Response(
         JSON.stringify({ success: false, error: 'Invalid phone number format. Use international format: +201234567890' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (!isServiceRole && !await hasKnownPhoneContact(supabase, toNumber)) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Recipient must be a saved UberFix contact' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
     }
 

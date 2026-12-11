@@ -4,3 +4,9 @@
 - The universal AI connector is the single OAuth-protected `mcp` function (src/lib/mcp); its tools run with the caller's OAuth token and write through the `api` door's `internal` channel — so RLS and company pinning stay the only authority. `mcp-ops` stays only for x-api-key server-to-server agents.
 - Preventive plans claim a unique dated run with caller-session RLS, then create requests through the existing gateway; database uniqueness and linking triggers atomically record success and advance the schedule to avoid duplicate requests.
 - Property imports share a Zod-based normalization module for CSV and Excel so validation and tests use the same rules.
+- Public tracking and invoice RPCs require a confirmed phone matching the request; the shared WhatsApp OTP gate keeps customer access tied to that database check.
+- Paid voice sockets authenticate the Supabase user before upgrade; the client token travels in the websocket protocol, not the URL.
+- Paid ElevenLabs speech requires a signed-in user; guests use browser speech so public chat remains audible without server-billed synthesis.
+- User-triggered outbound email, SMS, and WhatsApp share saved-contact checks; trusted service-role workflows remain server-only.
+- Property QR detail links use authenticated issuance and domain-separated HMAC tokens; legacy links retain request submission without exposing property details.
+- Payment links require verified customer ownership or finance authorization, and API consumers remain pinned to their company and branch.

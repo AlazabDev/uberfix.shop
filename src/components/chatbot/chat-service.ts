@@ -1,4 +1,5 @@
 import { ChatMessage } from "./types";
+import { supabase } from "@/integrations/supabase/client";
 
 const CHAT_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/ai-chat`;
 const TTS_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/elevenlabs-tts`;
@@ -61,9 +62,11 @@ export async function streamChat({
 }
 
 export async function textToSpeech(text: string): Promise<string> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error("تسجيل الدخول مطلوب لتوليد الصوت");
   const response = await fetch(TTS_URL, {
     method: "POST",
-    headers: { ...authHeaders, "Content-Type": "application/json" },
+    headers: { ...authHeaders, Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ text }),
   });
 

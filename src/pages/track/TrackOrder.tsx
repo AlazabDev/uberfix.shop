@@ -17,6 +17,7 @@ import { openWhatsApp } from '@/config/whatsapp';
 import { useToast } from '@/hooks/use-toast';
 import { PublicShell } from '@/components/layout/PublicShell';
 import { RatingDialog } from '@/components/track/RatingDialog';
+import { WhatsAppPhoneVerification } from '@/components/auth/WhatsAppPhoneVerification';
 
 interface RequestData {
   id: string;
@@ -91,6 +92,7 @@ export default function TrackOrder() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [phoneResults, setPhoneResults] = useState<RequestData[]>([]);
+  const [phoneVerified, setPhoneVerified] = useState(false);
   const [ratingOpen, setRatingOpen] = useState(false);
   const { toast } = useToast();
 
@@ -147,6 +149,7 @@ export default function TrackOrder() {
   };
 
   useEffect(() => {
+    if (!phoneVerified) return;
     if (orderId) {
       loadRequest(orderId);
       const channel = supabase
@@ -160,7 +163,7 @@ export default function TrackOrder() {
     } else {
       setLoading(false);
     }
-  }, [orderId]);
+  }, [orderId, phoneVerified]);
 
   const handleSearch = async () => {
     if (!searchQuery.trim()) return;
@@ -225,6 +228,14 @@ export default function TrackOrder() {
     return { isOverdue, distance, due };
   };
 
+  if (!phoneVerified) {
+    return (
+      <PublicShell subtitle="تتبع الطلبات" maxWidth="lg">
+        <WhatsAppPhoneVerification onVerified={() => setPhoneVerified(true)} />
+      </PublicShell>
+    );
+  }
+
   // ─── Search-only mode (no orderId) ───
   if (!orderId && !request) {
     return (
@@ -242,7 +253,7 @@ export default function TrackOrder() {
             <CardContent className="pt-6">
               <div className="flex gap-2">
                 <Input
-                  placeholder="MR-26-01016 أو 01012345678"
+                placeholder="MR-26-01016"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
@@ -254,7 +265,7 @@ export default function TrackOrder() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground mt-3 text-center">
-                أدخل رقم الطلب (MR-26-XXXXX) أو رقم الهاتف
+                أدخل رقم الطلب (MR-26-XXXXX) الخاص بك
               </p>
             </CardContent>
           </Card>
@@ -292,7 +303,7 @@ export default function TrackOrder() {
             
             <div className="flex gap-2 mb-4">
               <Input
-                placeholder="رقم الطلب أو رقم الهاتف"
+                placeholder="رقم الطلب"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSearch()}

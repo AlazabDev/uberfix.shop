@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "https://esm.sh/resend@4.0.0";
+import { contactFieldsMatch, getKnownRecipientContacts } from "../_shared/contact-authorization.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -359,7 +360,29 @@ const handler = async (req: Request): Promise<Response> => {
     }
 
     const requestData: NotificationRequest = await req.json();
-    
+    const channels = requestData.channels || ['in_app'];
+    if (!Array.isArray(channels) || channels.some((channel) => !['email', 'sms', 'whatsapp', 'in_app'].includes(channel))) {
+      return new Response(JSON.stringify({ error: 'Invalid notification channels' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (!isServiceRole) {
+      const needsEmail = channels.includes('email') && !!requestData.recipient_email;
+      const needsPhone = channels.some((channel) => channel === 'sms' || channel === 'whatsapp') && !!requestData.recipient_phone;
+      if (needsEmail || needsPhone) {
+        const contacts = await getKnownRecipientContacts(supabase, requestData.recipient_id, requestData.request_id);
+        if ((needsEmail && !contactFieldsMatch(contacts, { email: requestData.recipient_email })) ||
+            (needsPhone && !contactFieldsMatch(contacts, { phone: requestData.recipient_phone }))) {
+          return new Response(JSON.stringify({ error: 'Recipient is not linked to this account or request' }), {
+            status: 403,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+      }
+    }
+
     console.log('Processing notification:', requestData);
 
     const template = messageTemplates[requestData.type];
@@ -367,7 +390,6 @@ const handler = async (req: Request): Promise<Response> => {
       throw new Error(`Unknown notification type: ${requestData.type}`);
     }
 
-    const channels = requestData.channels || ['in_app'];
     const results: Record<string, { success: boolean; error?: any; messageLogId?: string } | null> = {
       in_app: null,
       email: null,

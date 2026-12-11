@@ -1,6 +1,58 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
 import { corsHeaders } from '../_shared/cors.ts';
 import { rateLimit } from '../_shared/rateLimiter.ts';
+import { createPropertyQrToken, verifyPropertyQrToken } from '../_shared/property-qr-token.ts';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+async function issueQrToken(propertyId: string, authorization: string | null) {
+  const token = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  const url = Deno.env.get('SUPABASE_URL') ?? '';
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const signingSecret = Deno.env.get('UBERFIX_GATEWAY_JWT_SECRET') ?? '';
+  if (!token || !url || !anonKey || !serviceKey) return json({ error: 'Unauthorized' }, 401);
+  if (!UUID_RE.test(propertyId)) return json({ error: 'Invalid property ID format' }, 400);
+  if (!signingSecret) return json({ error: 'QR signing is unavailable' }, 503);
+
+  const callerClient = createClient(url, anonKey, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: authData, error: authError } = await callerClient.auth.getUser(token);
+  const user = authData.user;
+  if (authError || !user) return json({ error: 'Unauthorized' }, 401);
+
+  const admin = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const [{ data: roleRows }, { data: profile }, { data: property }] = await Promise.all([
+    admin.from('user_roles').select('role').eq('user_id', user.id),
+    admin.from('profiles').select('company_id').eq('id', user.id).maybeSingle(),
+    admin.from('properties').select('id, company_id, created_by, manager_id').eq('id', propertyId).maybeSingle(),
+  ]);
+
+  if (!property) return json({ error: 'Property not found' }, 404);
+  const roles = new Set((roleRows ?? []).map((row: { role: string }) => row.role));
+  const isGlobalStaff = roles.has('admin') || roles.has('owner');
+  const isStaff = isGlobalStaff || ['manager', 'staff', 'dispatcher', 'engineering'].some((role) => roles.has(role));
+  const ownsProperty = property.created_by === user.id || property.manager_id === user.id;
+  const companyMatches = !!profile?.company_id && profile.company_id === property.company_id;
+
+  if (!isStaff || (!isGlobalStaff && !ownsProperty && !companyMatches)) {
+    return json({ error: 'Forbidden' }, 403);
+  }
+
+  const qrToken = await createPropertyQrToken(propertyId, signingSecret);
+  return json({ token: qrToken });
+}
 
 /**
  * Public endpoint for QR code property lookup
@@ -16,153 +68,85 @@ Deno.serve(async (req) => {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (!['GET', 'POST'].includes(req.method)) return json({ error: 'Method not allowed' }, 405);
+
   try {
     const url = new URL(req.url);
-    let propertyId = url.searchParams.get('propertyId');
+    let body: Record<string, unknown> = {};
+    if (req.method === 'POST') {
+      body = await req.json().catch(() => ({}));
+    }
+    const propertyId = String(body.propertyId ?? body.property_id ?? url.searchParams.get('propertyId') ?? '');
 
-    if (!propertyId && req.method === 'POST') {
-      try {
-        const body = await req.json();
-        propertyId = body?.propertyId || body?.property_id || null;
-      } catch (error) {
-        console.error('Failed to parse request body:', error);
-      }
+    if (body.action === 'create_qr_token') {
+      return await issueQrToken(propertyId, req.headers.get('Authorization'));
+    }
+    if (!UUID_RE.test(propertyId)) return json({ error: 'Invalid property ID format' }, 400);
+
+    const clientIP = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+      || req.headers.get('cf-connecting-ip')
+      || 'unknown';
+    if (!rateLimit(`qr_${clientIP}`, { windowMs: 60000, maxRequests: 10 })) {
+      return new Response(JSON.stringify({ error: 'Too many requests', message: 'يرجى الانتظار قبل المحاولة مرة أخرى' }), {
+        status: 429,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Retry-After': '60' },
+      });
     }
 
-    if (!propertyId) {
-      return new Response(
-        JSON.stringify({ error: 'Property ID is required' }),
-        { 
-          status: 400, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        }
-      );
+    const qrToken = String(body.token ?? url.searchParams.get('token') ?? '');
+    if (!qrToken) {
+      // Old printed codes remain usable for submitting a request, without revealing property data.
+      return json({ property: { id: propertyId, name: 'العقار المرتبط برمز QR', address: 'يرجى تحديد العنوان مع العميل', type: 'property' } });
     }
 
-    // Validate UUID format
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(propertyId)) {
-      return new Response(
-        JSON.stringify({ error: 'Invalid property ID format' }),
-        { 
-          status: 400, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        }
-      );
+    const signingSecret = Deno.env.get('UBERFIX_GATEWAY_JWT_SECRET') ?? '';
+    if (!signingSecret || !await verifyPropertyQrToken(propertyId, qrToken, signingSecret)) {
+      return json({ error: 'Invalid property QR code' }, 403);
     }
 
-    // Rate limiting by IP (10 requests per minute for public endpoint)
-    const clientIP = req.headers.get('x-forwarded-for')?.split(',')[0] || 
-                     req.headers.get('cf-connecting-ip') || 
-                     'unknown';
-    
-    const isAllowed = rateLimit(`qr_${clientIP}`, { windowMs: 60000, maxRequests: 10 });
-    if (!isAllowed) {
-      console.warn(`⚠️ Rate limit exceeded for QR lookup from IP: ${clientIP}`);
-      return new Response(
-        JSON.stringify({ 
-          error: 'Too many requests',
-          message: 'يرجى الانتظار قبل المحاولة مرة أخرى'
-        }),
-        { 
-          status: 429, 
-          headers: { 
-            ...corsHeaders, 
-            'Content-Type': 'application/json',
-            'Retry-After': '60'
-          } 
-        }
-      );
-    }
-
-    // Create Supabase client with service role to bypass RLS
     const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+      { auth: { persistSession: false, autoRefreshToken: false } },
     );
-
-    // Fetch property data - ONLY safe, non-sensitive fields
     const { data: property, error } = await supabaseAdmin
       .from('properties')
-      .select(`
-        id,
-        name,
-        address,
-        type,
-        city_id,
-        district_id,
-        cities:city_id(id, name_ar),
-        districts:district_id(id, name_ar)
-      `)
+      .select('id, name, address, type, city_id, district_id, cities:city_id(id, name_ar), districts:district_id(id, name_ar)')
       .eq('id', propertyId)
       .maybeSingle();
 
     if (error) {
       console.error('Error fetching property:', error);
-      return new Response(
-        JSON.stringify({ error: 'Failed to fetch property' }),
-        { 
-          status: 500, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        }
-      );
+      return json({ error: 'Failed to fetch property' }, 500);
     }
+    if (!property) return json({ error: 'Property not found' }, 404);
 
-    if (!property) {
-      return new Response(
-        JSON.stringify({ error: 'Property not found' }),
-        { 
-          status: 404, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        }
-      );
-    }
-
-    // Log QR access for monitoring (async, don't wait)
-    supabaseAdmin.from('audit_logs').insert({
+    void supabaseAdmin.from('audit_logs').insert({
       action: 'QR_PROPERTY_LOOKUP',
       table_name: 'properties',
       record_id: propertyId,
-      new_values: {
-        ip: clientIP,
-        timestamp: new Date().toISOString()
-      }
+      new_values: { ip: clientIP, timestamp: new Date().toISOString() },
     });
 
-    // Extract city/district names (handle array response from join)
-    const cityName = Array.isArray(property.cities) 
-      ? property.cities[0]?.name_ar 
+    const cityName = Array.isArray(property.cities)
+      ? property.cities[0]?.name_ar
       : (property.cities as { name_ar?: string } | null)?.name_ar;
-    const districtName = Array.isArray(property.districts) 
-      ? property.districts[0]?.name_ar 
+    const districtName = Array.isArray(property.districts)
+      ? property.districts[0]?.name_ar
       : (property.districts as { name_ar?: string } | null)?.name_ar;
 
-    // Return only safe data - NO coordinates, NO sensitive info
-    return new Response(
-      JSON.stringify({ 
-        property: {
-          id: property.id,
-          name: property.name,
-          address: property.address,
-          type: property.type,
-          city: cityName,
-          district: districtName
-        }
-      }),
-      { 
-        status: 200, 
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-      }
-    );
-
+    return json({
+      property: {
+        id: property.id,
+        name: property.name,
+        address: property.address,
+        type: property.type,
+        city: cityName,
+        district: districtName,
+      },
+    });
   } catch (error) {
     console.error('Unexpected error in get-property-for-qr:', error);
-    return new Response(
-      JSON.stringify({ error: 'Internal server error' }),
-      { 
-        status: 500, 
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-      }
-    );
+    return json({ error: 'Internal server error' }, 500);
   }
 });
